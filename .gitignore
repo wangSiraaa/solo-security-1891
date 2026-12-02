@@ -2,4 +2,5 @@ __pycache__/
 *.pyc
 /demo-run/
 /cli-run/
+/errata-cli-run/
 /demo-run-cli.json

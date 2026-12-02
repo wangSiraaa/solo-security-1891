@@ -21,5 +21,10 @@ echo "== Separate-process CLI scenario =="
 bash examples/scenario.sh /workspace/cli-run
 
 echo
+echo "== Errata / completion-certificate CLI scenario =="
+bash examples/errata_scenario.sh /workspace/errata-cli-run
+
+echo
 echo "Privacy audit and all scenarios passed."
-echo "See /workspace/demo-run/DEMO-REPORT.md and /workspace/cli-run/audit.json"
+echo "See /workspace/demo-run/DEMO-REPORT.md, /workspace/cli-run/audit.json"
+echo "and /workspace/errata-cli-run/public-receipt.json"

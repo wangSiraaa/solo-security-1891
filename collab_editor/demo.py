@@ -260,6 +260,12 @@ def run_demo(root: Path) -> Dict[str, Any]:
     authority_findings = scan_for_leaks([ac_dir, authority_exchange, am_dir / "outbox"], [CANARY, MIXED_CANARY])
     check("authority workflow has no privacy leak", authority_findings == [], authority_findings)
 
+    # 11. Errata and completion-certificate workflow.  Notice delivery, segment
+    #     arrival and an authentic on-site sample are kept distinct; a same-name
+    #     other screening and a forwarded old screenshot never count; and an
+    #     already-issued certificate is never swapped for a later round's text.
+    _run_errata_demo(root / "errata", check)
+
     report: Dict[str, Any] = {
         "ok": all(c["ok"] for c in checks),
         "root": str(root),
@@ -290,3 +296,222 @@ def run_demo(root: Path) -> Dict[str, Any]:
     markdown.extend(["", "## Final public page", "", "```text", museum.public_text().rstrip("\n"), "```", ""])
     (root / "DEMO-REPORT.md").write_text("\n".join(markdown), encoding="utf-8")
     return report
+
+
+def _run_errata_demo(root: Path, check) -> None:
+    """Executable proof of the errata / completion-certificate workflow."""
+    from .errata import (
+        SEGMENT_OTHER_SCREENING,
+        SEGMENT_NO_SCREEN,
+        SCREENSHOT_FORWARDED,
+        SCREENSHOT_SHARED,
+        ErrataCase,
+        NotCertifiable,
+    )
+
+    root = Path(root)
+    shutil.rmtree(root, ignore_errors=True)
+    old, new = "潮水退回桥下。", "潮水漫过桥下。"
+    private_draft = "ERRATA-DRAFT-CANARY-B21C：私稿不出门。"
+    person = "负责人-王五"
+
+    case = ErrataCase.create(
+        root / "case", case_id="CASE-DEMO", source_hall="source",
+        anchors=[("A1", old, new)],
+    )
+    case.add_hall("jia", "甲馆")
+    case.add_hall("yi", "乙馆")
+    r1 = case.add_round(
+        "hall-a 2026-12-02 evening",
+        deadline="2026-12-03T00:00:00+00:00",
+        sampling_end="2026-12-04T00:00:00+00:00",
+    )
+    rid1 = r1["round_id"]
+
+    def materials(hall_id, round_id, identity=None):
+        case.record_submission(
+            hall_id, round_id, kind="original", segments={"A1": old},
+            handed_at="2026-12-01T10:00:00+00:00",
+            accepted_at="2026-12-01T11:00:00+00:00",
+        )
+        case.record_notice_receipt(hall_id, received_at="2026-12-01T12:00:00+00:00")
+        case.record_submission(
+            hall_id, round_id, kind="revised", segments={"A1": new},
+            handed_at="2026-12-02T08:00:00+00:00",
+            accepted_at="2026-12-02T09:00:00+00:00",
+            screening_identity=identity,
+        )
+
+    materials("jia", rid1)
+    materials("yi", rid1)
+    case.record_segment_receipt(
+        "jia", rid1, "A1", segment_text=new, received_at="2026-12-02T18:00:00+00:00"
+    )
+    case.record_segment_receipt(
+        "yi", rid1, "A1", segment_text=new, received_at="2026-12-02T18:00:00+00:00"
+    )
+
+    # Notice received and segment arrived, but nothing on screen yet.
+    check(
+        "segment received without an on-screen sample is not fixed",
+        case.evaluate_hall("jia", rid1)["status"] == SEGMENT_NO_SCREEN
+        and not any(b["fixed"] for b in case.public_board(rid1)),
+    )
+    # A forwarded old screenshot does not count.
+    case.record_sample(
+        "jia", rid1, "A1", observed_text=new,
+        sampled_at="2026-12-02T19:30:00+00:00", authentic=True,
+        source_kind="forwarded", digest="img-fwd",
+    )
+    check(
+        "forwarded old screenshot does not certify",
+        case.evaluate_hall("jia", rid1)["status"] == SCREENSHOT_FORWARDED,
+    )
+
+    # Genuine on-site samples for both halls.
+    case.record_sample(
+        "jia", rid1, "A1", observed_text=new,
+        sampled_at="2026-12-02T19:30:00+00:00", authentic=True, digest="img-jia-r1",
+    )
+    case.record_sample(
+        "yi", rid1, "A1", observed_text=new,
+        sampled_at="2026-12-02T19:30:00+00:00", authentic=True, digest="img-yi-r1",
+    )
+    check(
+        "authentic on-site samples make both halls fixed in round 1",
+        all(b["fixed"] for b in case.public_board(rid1)),
+    )
+    cert_jia_1 = case.certify_hall("jia", rid1)
+    cert_yi_1 = case.certify_hall("yi", rid1)
+    check(
+        "round-1 certificates verify",
+        case.verify_certificate(cert_jia_1["certificate_id"])["ok"]
+        and case.verify_certificate(cert_yi_1["certificate_id"])["ok"],
+    )
+
+    # Private draft and responsible-person names live only in the private store.
+    case.set_private_draft("jia", "A1", private_draft)
+    case.set_responsible_person("jia", person)
+    receipt_blob = __import__("json").dumps(case.public_case_receipt(), ensure_ascii=False)
+    check(
+        "public receipt omits private drafts and responsible persons",
+        private_draft not in receipt_blob and person not in receipt_blob,
+        receipt_blob,
+    )
+
+    # Round 2 with the same title but a genuinely different screening.
+    r2 = case.add_round(
+        "hall-a 2026-12-03 evening",
+        deadline="2026-12-04T00:00:00+00:00",
+        sampling_end="2026-12-05T00:00:00+00:00",
+    )
+    rid2 = r2["round_id"]
+
+    # 甲 truly re-receives and re-screens the corrected sentence.
+    case.record_submission(
+        "jia", rid2, kind="revised", segments={"A1": new},
+        handed_at="2026-12-03T08:00:00+00:00",
+        accepted_at="2026-12-03T09:00:00+00:00",
+    )
+    case.record_segment_receipt(
+        "jia", rid2, "A1", segment_text=new, received_at="2026-12-03T18:00:00+00:00"
+    )
+    case.record_sample(
+        "jia", rid2, "A1", observed_text=new,
+        sampled_at="2026-12-03T19:30:00+00:00", authentic=True, digest="img-jia-r2",
+    )
+    # 乙 actually screened a same-named other screening with the old text still up.
+    case.record_submission(
+        "yi", rid2, kind="revised", segments={"A1": new},
+        handed_at="2026-12-03T08:00:00+00:00",
+        accepted_at="2026-12-03T09:00:00+00:00",
+        screening_identity="hall-b 2026-12-03 evening",
+    )
+    case.record_segment_receipt(
+        "yi", rid2, "A1", segment_text=new,
+        received_at="2026-12-03T18:00:00+00:00",
+        screening_identity="hall-b 2026-12-03 evening",
+    )
+    case.record_sample(
+        "yi", rid2, "A1", observed_text=new,
+        sampled_at="2026-12-03T19:30:00+00:00", authentic=True,
+        screening_identity="hall-b 2026-12-03 evening",
+        old_present=True, digest="img-yi-r2",
+    )
+    check(
+        "same-named other screening is not fixed in round 2",
+        case.evaluate_hall("yi", rid2)["status"] == SEGMENT_OTHER_SCREENING,
+    )
+    cert_jia_2 = case.certify_hall("jia", rid2)
+    try:
+        case.certify_hall("yi", rid2)
+        refused = False
+    except NotCertifiable:
+        refused = True
+    check("only 甲 certifies in round 2", refused and cert_jia_2["round_id"] == rid2)
+
+    # The old round-1 certificates still verify and still name round 1.
+    check(
+        "round-1 certificates are not swapped for round-2 text",
+        case.verify_certificate(cert_jia_1["certificate_id"])["ok"]
+        and case.verify_certificate(cert_yi_1["certificate_id"])["ok"]
+        and case.case["certificates"][cert_jia_1["certificate_id"]]["round_id"] == rid1
+        and case.case["certificates"][cert_jia_1["certificate_id"]]["screening_identity"]
+        == "hall-a 2026-12-02 evening",
+    )
+
+    # One screenshot cannot impersonate two halls in the same round.
+    dup = ErrataCase.create(
+        root / "duplicate", case_id="CASE-DUP", source_hall="source",
+        anchors=[("A1", old, new)],
+    )
+    dup.add_hall("jia", "甲馆")
+    dup.add_hall("yi", "乙馆")
+    dr = dup.add_round(
+        "hall-c 2026-12-02 evening",
+        deadline="2026-12-03T00:00:00+00:00",
+        sampling_end="2026-12-04T00:00:00+00:00",
+    )
+    drid = dr["round_id"]
+    for hall in ("jia", "yi"):
+        dup.record_submission(
+            hall, drid, kind="original", segments={"A1": old},
+            handed_at="2026-12-01T10:00:00+00:00", accepted_at="2026-12-01T11:00:00+00:00",
+        )
+        dup.record_notice_receipt(hall, received_at="2026-12-01T12:00:00+00:00")
+        dup.record_submission(
+            hall, drid, kind="revised", segments={"A1": new},
+            handed_at="2026-12-02T08:00:00+00:00", accepted_at="2026-12-02T09:00:00+00:00",
+        )
+        dup.record_segment_receipt(
+            hall, drid, "A1", segment_text=new,
+            received_at="2026-12-02T18:00:00+00:00",
+        )
+        # Identical screenshot digest presented by both halls.
+        dup.record_sample(
+            hall, drid, "A1", observed_text=new,
+            sampled_at="2026-12-02T19:30:00+00:00", authentic=True,
+            digest="one-and-the-same-shot",
+        )
+    dup_jia = dup.evaluate_hall("jia", drid)
+    dup_yi = dup.evaluate_hall("yi", drid)
+    check(
+        "one screenshot cannot certify both halls",
+        dup_jia["certifiable"] and dup_yi["status"] == SCREENSHOT_SHARED,
+    )
+
+    # Privacy audit over all counterpart-readable parts of the errata case.
+    # The public case file, ledger and every certificate/closeout/receipt are
+    # scanned; the 0700 private store is intentionally excluded.
+    public_targets = [
+        root / "case" / "case.json",
+        root / "case" / "certificate_ledger.json",
+        root / "case" / "certificates",
+        root / "case" / "closeouts",
+        root / "case" / "receipts",
+        root / "duplicate" / "case.json",
+        root / "duplicate" / "certificates",
+    ]
+    findings = scan_for_leaks(public_targets, [private_draft, person])
+    check("errata public areas have no private leak", findings == [], findings)
+
